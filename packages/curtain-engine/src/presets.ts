@@ -1,0 +1,120 @@
+import type {
+  ClothPhysicsConfig,
+  CurtainBackdropConfig,
+  CurtainMaterialConfig,
+  FabricPreset,
+  FabricPresetName,
+} from './types';
+
+export const DEFAULT_PHYSICS_CONFIG: ClothPhysicsConfig = {
+  cols: 64,
+  rows: 48,
+  substeps: 4,
+  iterations: 3,
+  gravity: 9.8,
+  massPerParticle: 0.05,
+  structuralCompliance: 0.000002,
+  shearCompliance: 0.00006,
+  bendingCompliance: 0.0025,
+  airDrag: 3.4,
+  velocityDamping: 0.996,
+  windStrength: 0.85,
+  windFrequency: 0.9,
+  windDirection: { x: 0.32, y: 0.06, z: 0.94 },
+  dailyRestoreStiffness: 16.0,
+};
+
+export const DEFAULT_MATERIAL_CONFIG: CurtainMaterialConfig = {
+  shadingStrength: 0.55,
+  foldAoStrength: 0.38,
+  sheenStrength: 0.28,
+  sheenPower: 3.2,
+  sheenColor: [0.96, 0.96, 1.0],
+  backfaceBrightness: 0.58,
+  backfaceTint: [0.86, 0.88, 0.94],
+  opacity: 1.0,
+  lightDirection: [0.35, 0.55, 0.75],
+};
+
+export const DEFAULT_BACKDROP_CONFIG: CurtainBackdropConfig = {
+  centerColor: [0.11, 0.12, 0.16],
+  edgeColor: [0.04, 0.045, 0.065],
+};
+
+export const FABRIC_PRESETS: Record<FabricPresetName, FabricPreset> = {
+  silk: {
+    name: 'silk',
+    label: 'Silk',
+    description: 'Fluid fine pleats, lively motion, and crisp luminous grazing sheen.',
+    physics: {
+      gravity: 0,
+      massPerParticle: 0.04,
+      structuralCompliance: 0.000002,
+      shearCompliance: 0.00008,
+      bendingCompliance: 0.0032,
+      airDrag: 3.8,
+      velocityDamping: 0.9965,
+      windStrength: 0,
+    },
+    material: {
+      shadingStrength: 0.08,
+      foldAoStrength: 0.24,
+      sheenStrength: 0.36,
+      sheenPower: 3.8,
+      sheenColor: [0.98, 0.98, 1.0],
+      backfaceBrightness: 0.62,
+      backfaceTint: [0.9, 0.92, 0.98],
+      opacity: 1.0,
+    },
+  },
+  velvet: {
+    name: 'velvet',
+    label: 'Velvet',
+    description: 'Heavy theatrical drape with wide sculpted folds and rich dark shadow depth.',
+    physics: {
+      gravity: 0,
+      massPerParticle: 0.085,
+      structuralCompliance: 0.000001,
+      shearCompliance: 0.00003,
+      bendingCompliance: 0.00035,
+      airDrag: 2.6,
+      velocityDamping: 0.9935,
+      windStrength: 0,
+    },
+    material: {
+      shadingStrength: 0.12,
+      foldAoStrength: 0.20,
+      sheenStrength: 0.32,
+      sheenPower: 2.3,
+      sheenColor: [1.0, 0.95, 0.88],
+      backfaceBrightness: 0.46,
+      backfaceTint: [0.78, 0.74, 0.72],
+      opacity: 1.0,
+    },
+  },
+  sheer: {
+    name: 'sheer',
+    label: 'Sheer',
+    description: 'Airy translucent gauze that catches subtle breezes and billows softly.',
+    physics: {
+      gravity: 0,
+      massPerParticle: 0.028,
+      structuralCompliance: 0.000004,
+      shearCompliance: 0.00014,
+      bendingCompliance: 0.006,
+      airDrag: 5.2,
+      velocityDamping: 0.997,
+      windStrength: 0,
+    },
+    material: {
+      shadingStrength: 0.16,
+      foldAoStrength: 0.22,
+      sheenStrength: 0.26,
+      sheenPower: 2.9,
+      sheenColor: [0.95, 0.98, 1.0],
+      backfaceBrightness: 0.76,
+      backfaceTint: [0.95, 0.97, 1.0],
+      opacity: 0.82,
+    },
+  },
+};

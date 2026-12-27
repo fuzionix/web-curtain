@@ -1,0 +1,33 @@
+{
+  "name": "@web-curtain/engine",
+  "version": "0.1.0",
+  "description": "Zero-dependency XPBD cloth simulation and WebGL2 curtain rendering engine",
+  "type": "module",
+  "main": "./dist/curtain-engine.cjs",
+  "module": "./dist/curtain-engine.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/curtain-engine.js",
+      "require": "./dist/curtain-engine.cjs"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "dev": "vite --open",
+    "build": "vite build && tsc -p tsconfig.build.json",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0",
+    "vitest": "^3.0.5"
+  }
+}
