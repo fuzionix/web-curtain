@@ -21,6 +21,7 @@ interface PointerSession {
 const DRAG_THRESHOLD_PX = 6;
 const CLICK_MAX_DURATION_MS = 260;
 const GRAB_LIFT_Z = 0.08;
+const GRAB_ARCH_LIFT_Z = 0.28;
 const MAX_GRAB_Z = 0.45;
 const HOVER_CURSOR_THROTTLE_MS = 65;
 
@@ -185,7 +186,14 @@ export class EventBridge {
       }
 
       if (this.activePointer.dragging) {
-        const targetZ = Math.min(MAX_GRAB_Z, this.activePointer.initialHit.worldPos.z + GRAB_LIFT_Z);
+        // Dynamically arch the dragged cloth forward as peel distance grows to keep
+        // folded layers cleanly separated from the resting sheet behind them.
+        const viewportRef = Math.max(1, Math.min(window.innerWidth, window.innerHeight));
+        const dragRatio = Math.min(1, distPx / (viewportRef * 0.45));
+        const targetZ = Math.min(
+          MAX_GRAB_Z,
+          this.activePointer.initialHit.worldPos.z + GRAB_LIFT_Z + dragRatio * GRAB_ARCH_LIFT_Z,
+        );
         const worldPos = this.engine.unprojectClientToZPlane(event.clientX, event.clientY, targetZ);
         if (worldPos) {
           this.engine.moveGrab(worldPos);

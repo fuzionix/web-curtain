@@ -34,6 +34,7 @@ interface ActivePointerState {
 const DRAG_THRESHOLD_PX = 6;
 const CLICK_MAX_DURATION_MS = 280;
 const GRAB_LIFT_Z = 0.08;
+const GRAB_ARCH_LIFT_Z = 0.28;
 const MAX_GRAB_Z = 0.45;
 const PICK_HIT_RADIUS_NDC = 0.14;
 const CLOTH_BASE_HEIGHT = 2.0;
@@ -79,7 +80,7 @@ export class CurtainEngine {
   constructor(options: CurtainEngineOptions = {}) {
     this.options = options;
     this.presetName = options.preset ?? 'velvet';
-    this.grabRadius = options.grabRadius ?? 0.34;
+    this.grabRadius = options.grabRadius ?? 0.18;
     this.pokeRadius = options.pokeRadius ?? 0.28;
     this.pokeStrength = options.pokeStrength ?? 3.4;
     this.enablePointerInteraction = options.enablePointerInteraction ?? true;
@@ -493,7 +494,14 @@ export class CurtainEngine {
       if (this.activePointer.dragging) {
         const ndc = this.clientToNDC(event.clientX, event.clientY);
         if (!ndc) return;
-        const targetPlaneZ = Math.min(MAX_GRAB_Z, this.activePointer.hitWorldPos.z + GRAB_LIFT_Z);
+        // Dynamically arch the dragged cloth forward as peel distance grows to keep
+        // folded layers cleanly separated from the resting sheet behind them.
+        const viewportRef = Math.max(1, Math.min(this.lastCssWidth, this.lastCssHeight));
+        const dragRatio = Math.min(1, distPx / (viewportRef * 0.45));
+        const targetPlaneZ = Math.min(
+          MAX_GRAB_Z,
+          this.activePointer.hitWorldPos.z + GRAB_LIFT_Z + dragRatio * GRAB_ARCH_LIFT_Z,
+        );
         const worldPos = unprojectNDCToZPlane(
           this.renderer.getInverseViewProjMatrix(),
           ndc.x,

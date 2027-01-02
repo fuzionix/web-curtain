@@ -129,7 +129,7 @@ export interface CurtainEngineOptions {
   enablePointerInteraction?: boolean;
   /** Whether fast pointer motion disturbs the cloth with an air wake (default true). */
   enableHoverWake?: boolean;
-  /** World-space Gaussian grab radius (default 0.34). */
+  /** World-space Gaussian grab radius (default 0.18). */
   grabRadius?: number;
   /** World-space Gaussian poke radius (default 0.28). */
   pokeRadius?: number;

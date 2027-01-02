@@ -132,6 +132,60 @@ describe('ClothSolver', () => {
 
     expect(Math.abs(mesh.positions[centerIdx * 3 + 2])).toBeLessThan(peakDisplacement * 0.25);
   });
+
+  it('prevents non-adjacent cloth layers from interpenetrating when peeled upward', () => {
+    const cols = 16;
+    const rows = 12;
+    const width = 3.2;
+    const height = 2.0;
+    const solver = new ClothSolver(width, height, {
+      cols,
+      rows,
+      gravity: 0,
+      windStrength: 0,
+      dailyRestoreStiffness: 16,
+    });
+
+    // Grab the bottom-center hem and peel it upward over the upper half of the curtain.
+    expect(solver.startGrab({ x: 0, y: -0.95, z: 0 }, 0.3)).toBe(true);
+    for (let frame = 1; frame <= 45; frame++) {
+      const t = frame / 45;
+      solver.moveGrab({ x: 0, y: -0.95 + t * 1.45, z: 0.04 });
+      solver.step(1 / 60);
+    }
+
+    const mesh = solver.getMeshData();
+    const vertsX = cols + 1;
+    const minGridSpacing = Math.min(width / cols, height / rows);
+    const expectedThickness = minGridSpacing * 0.65;
+
+    let minNonAdjacentDist = Infinity;
+    for (let i = 0; i < mesh.vertexCount; i++) {
+      const ix1 = i % vertsX;
+      const iy1 = Math.floor(i / vertsX);
+      const i3 = i * 3;
+      expect(Number.isFinite(mesh.positions[i3])).toBe(true);
+
+      for (let j = i + 1; j < mesh.vertexCount; j++) {
+        const ix2 = j % vertsX;
+        const iy2 = Math.floor(j / vertsX);
+        if (Math.abs(ix1 - ix2) <= 1 && Math.abs(iy1 - iy2) <= 1) continue;
+
+        const j3 = j * 3;
+        const d = Math.hypot(
+          mesh.positions[i3] - mesh.positions[j3],
+          mesh.positions[i3 + 1] - mesh.positions[j3 + 1],
+          mesh.positions[i3 + 2] - mesh.positions[j3 + 2],
+        );
+        if (d < minNonAdjacentDist) {
+          minNonAdjacentDist = d;
+        }
+      }
+    }
+
+    // Non-adjacent vertices should remain separated near collisionThickness instead of clipping through.
+    expect(minNonAdjacentDist).toBeGreaterThan(expectedThickness * 0.85);
+  });
 });
 
 describe('render math projection round-trip', () => {

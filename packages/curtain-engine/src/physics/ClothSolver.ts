@@ -15,8 +15,20 @@ interface GrabEntry {
 }
 
 const MAX_FRAME_DT = 1 / 30;
-const MAX_PARTICLE_SPEED = 14.0;
+const MAX_PARTICLE_SPEED = 10.0;
 const GRAB_TRACKING_STIFFNESS = 52.0;
+const SELF_COLLISION_THICKNESS_RATIO = 0.65;
+const MIN_SELF_COLLISION_THICKNESS = 0.012;
+const SELF_COLLISION_FRICTION = 0.08;
+const GRAB_RESTORE_SCALE = 0.15;
+
+function nextPowerOfTwo(value: number): number {
+  let n = 1;
+  while (n < value) {
+    n <<= 1;
+  }
+  return n;
+}
 
 /**
  * Extended Position Based Dynamics (XPBD) cloth solver with flat Float32Array
@@ -56,6 +68,19 @@ export class ClothSolver {
   private readonly bendingB: Int32Array;
   private readonly bendingRest: Float32Array;
   private readonly bendingLambda: Float32Array;
+
+  // Pre-allocated spatial hash buffers for zero-GC O(N) cloth self-collision.
+  private readonly hashTableSize: number;
+  private readonly hashTableMask: number;
+  private readonly hashCellStart: Int32Array;
+  private readonly hashEntries: Int32Array;
+  private readonly particleHash: Int32Array;
+  private readonly activeCollisionMask: Uint8Array;
+  private readonly activeCollisionIndices: Int32Array;
+  private readonly particleGridX: Int32Array;
+  private readonly particleGridY: Int32Array;
+  private collisionThickness = MIN_SELF_COLLISION_THICKNESS;
+  private minGridSpacing = MIN_SELF_COLLISION_THICKNESS;
 
   private referenceTriangleArea = 0;
   private elapsedTime = 0;
@@ -113,7 +138,18 @@ export class ClothSolver {
     this.bendingRest = new Float32Array(bendingCount);
     this.bendingLambda = new Float32Array(bendingCount);
 
+    this.hashTableSize = nextPowerOfTwo(Math.max(64, this.vertexCount * 2));
+    this.hashTableMask = this.hashTableSize - 1;
+    this.hashCellStart = new Int32Array(this.hashTableSize + 1);
+    this.hashEntries = new Int32Array(this.vertexCount);
+    this.particleHash = new Int32Array(this.vertexCount);
+    this.activeCollisionMask = new Uint8Array(this.vertexCount);
+    this.activeCollisionIndices = new Int32Array(this.vertexCount);
+    this.particleGridX = new Int32Array(this.vertexCount);
+    this.particleGridY = new Int32Array(this.vertexCount);
+
     this.initGridGeometry();
+    this.updateCollisionThickness();
     this.initConstraintTopology();
     this.updateConstraintRestLengths();
     this.rebuildPinsAndMasses();
@@ -166,6 +202,7 @@ export class ClothSolver {
     }
 
     this.referenceTriangleArea = (this.width / this.cols) * (this.height / this.rows) * 0.5;
+    this.updateCollisionThickness();
     this.updateConstraintRestLengths();
     this.computeNormals();
   }
@@ -325,6 +362,10 @@ export class ClothSolver {
       );
 
       // 2. Symplectic Euler prediction & save previous positions for XPBD velocity derivation.
+      const effectiveRestore =
+        this.activeGrab.length > 0 ? restoreStiffness * GRAB_RESTORE_SCALE : restoreStiffness;
+      let maxRestOffsetSq = 0;
+
       for (let i = 0; i < this.vertexCount; i++) {
         const i3 = i * 3;
         const px = this.positions[i3];
@@ -343,10 +384,22 @@ export class ClothSolver {
 
         vy -= gravity * subDt;
 
-        if (restoreStiffness > 0) {
-          vx += (this.restPositions[i3] - px) * restoreStiffness * subDt;
-          vy += (this.restPositions[i3 + 1] - py) * restoreStiffness * subDt;
-          vz += (this.restPositions[i3 + 2] - pz) * restoreStiffness * subDt;
+        const rx = this.restPositions[i3] - px;
+        const ry = this.restPositions[i3 + 1] - py;
+        const rz = this.restPositions[i3 + 2] - pz;
+        const xyDispSq = rx * rx + ry * ry;
+        const dispSq = xyDispSq + rz * rz;
+        if (dispSq > maxRestOffsetSq) {
+          maxRestOffsetSq = dispSq;
+        }
+
+        if (effectiveRestore > 0) {
+          // Attenuate Z restoration when heavily folded in XY so peeled cloth unfolds
+          // sideways instead of being pulled straight through the underlying sheet.
+          const zRestoreScale = 1.0 / (1.0 + xyDispSq * 4.0);
+          vx += rx * effectiveRestore * subDt;
+          vy += ry * effectiveRestore * subDt;
+          vz += rz * effectiveRestore * zRestoreScale * subDt;
         }
 
         // Clamp speed to guarantee numerical stability under extreme pointer flings.
@@ -400,7 +453,20 @@ export class ClothSolver {
         );
       }
 
-      // 5. Derive updated velocities from projected XPBD positions.
+      // 5. Enforce cloth thickness via spatial-hash self-collision when deformed enough to overlap.
+      // Run every other substep (always including the final substep) to halve cost while
+      // guaranteeing non-penetration at render time.
+      const earlyOutThreshold = this.minGridSpacing * 0.5;
+      const shouldSolveSelfCollision =
+        (s & 1) === 1 || s === substeps - 1;
+      if (
+        shouldSolveSelfCollision &&
+        (this.activeGrab.length > 0 || maxRestOffsetSq > earlyOutThreshold * earlyOutThreshold)
+      ) {
+        this.solveSelfCollisions(earlyOutThreshold * earlyOutThreshold);
+      }
+
+      // 6. Derive updated velocities from projected XPBD positions.
       const invSubDt = 1.0 / subDt;
       for (let i = 0; i < this.vertexCount; i++) {
         const i3 = i * 3;
@@ -554,10 +620,23 @@ export class ClothSolver {
 
         this.uvs[i2] = u;
         this.uvs[i2 + 1] = v;
+
+        this.particleGridX[idx] = ix;
+        this.particleGridY[idx] = iy;
       }
     }
 
     this.referenceTriangleArea = (this.width / this.cols) * (this.height / this.rows) * 0.5;
+  }
+
+  private updateCollisionThickness(): void {
+    const dx = this.width / this.cols;
+    const dy = this.height / this.rows;
+    this.minGridSpacing = Math.min(dx, dy);
+    this.collisionThickness = Math.max(
+      MIN_SELF_COLLISION_THICKNESS,
+      this.minGridSpacing * SELF_COLLISION_THICKNESS_RATIO,
+    );
   }
 
   private initConstraintTopology(): void {
@@ -717,10 +796,178 @@ export class ClothSolver {
       if (this.invMass[entry.index] === 0) continue;
 
       const i3 = entry.index * 3;
-      const alpha = blendBase * entry.weight;
+      // Square the Gaussian weight so the grab center tracks tightly while the outer halo
+      // stays supple enough to bend around folds without forcing rigid self-intersections.
+      const alpha = blendBase * entry.weight * entry.weight;
       this.positions[i3] += (tx + entry.offsetX - this.positions[i3]) * alpha;
       this.positions[i3 + 1] += (ty + entry.offsetY - this.positions[i3 + 1]) * alpha;
       this.positions[i3 + 2] += (tz + entry.offsetZ - this.positions[i3 + 2]) * alpha;
+    }
+  }
+
+  /**
+   * Resolves cloth-on-cloth interpenetration using a zero-GC uniform-grid spatial hash.
+   * Only vertices displaced beyond activeDispSq run 27-cell neighborhood queries (since two
+   * nearly-resting non-adjacent vertices cannot collide by the triangle inequality), keeping
+   * runtime overhead minimal even on high-resolution meshes.
+   */
+  private solveSelfCollisions(activeDispSq: number): void {
+    const count = this.vertexCount;
+    const pos = this.positions;
+    const restPos = this.restPositions;
+    const prevPos = this.prevPositions;
+    const invM = this.invMass;
+    const gridX = this.particleGridX;
+    const gridY = this.particleGridY;
+
+    const thickness = this.collisionThickness;
+    const thicknessSq = thickness * thickness;
+    const invCellSize = 1.0 / thickness;
+
+    const cellStart = this.hashCellStart;
+    const entries = this.hashEntries;
+    const pHash = this.particleHash;
+    const activeMask = this.activeCollisionMask;
+    const activeIndices = this.activeCollisionIndices;
+    const tableSize = this.hashTableSize;
+    const tableMask = this.hashTableMask;
+
+    // 1. Identify displaced (active) particles and count spatial hash bucket occupancy.
+    cellStart.fill(0);
+    let activeCount = 0;
+
+    for (let i = 0; i < count; i++) {
+      const i3 = i * 3;
+      const px = pos[i3];
+      const py = pos[i3 + 1];
+      const pz = pos[i3 + 2];
+
+      const rx = px - restPos[i3];
+      const ry = py - restPos[i3 + 1];
+      const rz = pz - restPos[i3 + 2];
+      if (rx * rx + ry * ry + rz * rz > activeDispSq) {
+        activeMask[i] = 1;
+        activeIndices[activeCount++] = i;
+      } else {
+        activeMask[i] = 0;
+      }
+
+      const cx = Math.floor(px * invCellSize);
+      const cy = Math.floor(py * invCellSize);
+      const cz = Math.floor(pz * invCellSize);
+      const h = (Math.imul(cx, 92837111) ^ Math.imul(cy, 689287499) ^ Math.imul(cz, 283923481)) & tableMask;
+      pHash[i] = h;
+      cellStart[h]++;
+    }
+
+    if (activeCount === 0) return;
+
+    // 2. Prefix sum to compute bucket end offsets.
+    let partialSum = 0;
+    for (let h = 0; h < tableSize; h++) {
+      partialSum += cellStart[h];
+      cellStart[h] = partialSum;
+    }
+    cellStart[tableSize] = partialSum;
+
+    // 3. Populate flat entry array using cached per-particle hashes.
+    for (let i = 0; i < count; i++) {
+      const h = pHash[i];
+      cellStart[h]--;
+      entries[cellStart[h]] = i;
+    }
+
+    // 4. Query 27 neighboring cells only for displaced particles.
+    for (let a = 0; a < activeCount; a++) {
+      const i = activeIndices[a];
+      const w1 = invM[i];
+      const i3 = i * 3;
+      const px = pos[i3];
+      const py = pos[i3 + 1];
+      const pz = pos[i3 + 2];
+
+      const cx = Math.floor(px * invCellSize);
+      const cy = Math.floor(py * invCellSize);
+      const cz = Math.floor(pz * invCellSize);
+      const ix1 = gridX[i];
+      const iy1 = gridY[i];
+
+      for (let ox = -1; ox <= 1; ox++) {
+        const hx = Math.imul(cx + ox, 92837111);
+        for (let oy = -1; oy <= 1; oy++) {
+          const hxy = hx ^ Math.imul(cy + oy, 689287499);
+          for (let oz = -1; oz <= 1; oz++) {
+            const h = (hxy ^ Math.imul(cz + oz, 283923481)) & tableMask;
+            const start = cellStart[h];
+            const end = cellStart[h + 1];
+
+            for (let idx = start; idx < end; idx++) {
+              const j = entries[idx];
+              // Avoid duplicate checks: active-active pairs run once (j > i); active-resting always runs.
+              if (j === i || (activeMask[j] === 1 && j < i)) continue;
+
+              const w2 = invM[j];
+              const wSum = w1 + w2;
+              if (wSum === 0) continue;
+
+              // Skip immediate structural/shear grid neighbors so self-collision never fights mesh edges.
+              const gxDiff = ix1 - gridX[j];
+              const gyDiff = iy1 - gridY[j];
+              if (gxDiff >= -1 && gxDiff <= 1 && gyDiff >= -1 && gyDiff <= 1) continue;
+
+              const j3 = j * 3;
+              const dx = pos[i3] - pos[j3];
+              const dy = pos[i3 + 1] - pos[j3 + 1];
+              const dz = pos[i3 + 2] - pos[j3 + 2];
+              const distSq = dx * dx + dy * dy + dz * dz;
+              if (distSq >= thicknessSq || distSq < 1e-12) continue;
+
+              const dist = Math.sqrt(distSq);
+              const invDist = 1.0 / dist;
+              const nx = dx * invDist;
+              const ny = dy * invDist;
+              const nz = dz * invDist;
+              const push = (thickness - dist) / wSum;
+
+              if (w1 > 0) {
+                const s1 = push * w1;
+                pos[i3] += nx * s1;
+                pos[i3 + 1] += ny * s1;
+                pos[i3 + 2] += nz * s1;
+              }
+              if (w2 > 0) {
+                const s2 = push * w2;
+                pos[j3] -= nx * s2;
+                pos[j3 + 1] -= ny * s2;
+                pos[j3 + 2] -= nz * s2;
+              }
+
+              // Subtle contact friction dampens relative sliding between stacked cloth layers.
+              const relDx = (pos[i3] - prevPos[i3]) - (pos[j3] - prevPos[j3]);
+              const relDy = (pos[i3 + 1] - prevPos[i3 + 1]) - (pos[j3 + 1] - prevPos[j3 + 1]);
+              const relDz = (pos[i3 + 2] - prevPos[i3 + 2]) - (pos[j3 + 2] - prevPos[j3 + 2]);
+              const relNormal = relDx * nx + relDy * ny + relDz * nz;
+              const tanX = relDx - relNormal * nx;
+              const tanY = relDy - relNormal * ny;
+              const tanZ = relDz - relNormal * nz;
+              const frictionScale = SELF_COLLISION_FRICTION / wSum;
+
+              if (w1 > 0) {
+                const f1 = frictionScale * w1;
+                pos[i3] -= tanX * f1;
+                pos[i3 + 1] -= tanY * f1;
+                pos[i3 + 2] -= tanZ * f1;
+              }
+              if (w2 > 0) {
+                const f2 = frictionScale * w2;
+                pos[j3] += tanX * f2;
+                pos[j3 + 1] += tanY * f2;
+                pos[j3 + 2] += tanZ * f2;
+              }
+            }
+          }
+        }
+      }
     }
   }
 }
